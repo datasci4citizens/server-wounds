@@ -90,7 +90,8 @@ class GoogleLoginView(viewsets.ViewSet):
         request=GoogleAuthSerializer,
         responses={
             200: OpenApiResponse(response=GoogleAuthResponseSerializer),
-            201: OpenApiResponse(response=GoogleAuthResponseSerializer),
+            403: OpenApiResponse(response="This email is not pre-registered."),
+            409: OpenApiResponse(response="This email is associated with multiple accounts.")
         }
     )
 
@@ -114,10 +115,7 @@ class GoogleLoginView(viewsets.ViewSet):
         # Patients are authorized by a specialist.
 
         try:
-            user = User.objects.get(
-                username__iexact=user_given_email,
-                is_active=True,
-            )
+            user = User.objects.get(username__iexact=user_given_email)
         except User.DoesNotExist:
             return Response(
                 {"detail": "This email is not pre-registered."},
@@ -134,7 +132,6 @@ class GoogleLoginView(viewsets.ViewSet):
             user=user
         )
 
-        is_new = wounds_user_created
         registration_complete = _is_registration_complete(user)
 
         token = RefreshToken.for_user(user)
@@ -148,7 +145,7 @@ class GoogleLoginView(viewsets.ViewSet):
             "role": _get_user_role_display(wounds_user),
         }
 
-        status_code = status.HTTP_201_CREATED if is_new else status.HTTP_200_OK
+        status_code = status.HTTP_201_CREATED if wounds_user_created else status.HTTP_200_OK
         return Response(response_data, status=status_code)
 
 class SpecialistRegistrationView(viewsets.ViewSet):
@@ -166,6 +163,7 @@ class SpecialistRegistrationView(viewsets.ViewSet):
         responses={
             200: OpenApiResponse(response=ProviderRegisterResponseSerializer),
             201: OpenApiResponse(response=ProviderRegisterResponseSerializer),
+            403: OpenApiResponse(response="Patient accounts cannot register as specialists."),
         }
     )
     def create(self, request, *args, **kwargs):
@@ -179,6 +177,12 @@ class SpecialistRegistrationView(viewsets.ViewSet):
         user = request.user
 
         wounds_user, _ = WoundsUser.objects.get_or_create(user=user)
+        if wounds_user.role == WoundsUser.Patient:
+            return Response(
+                {"detail": "Patient accounts cannot register as specialists."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
         first_name, last_name = _split_full_name(data["name"])
         user.first_name = first_name
         user.last_name = last_name
