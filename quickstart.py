@@ -63,7 +63,16 @@ def sudo(cmd):
 
 def is_db_running() -> bool:
 
-    cmd = ["pg_isready", "-h", "localhost" , "-q"]
+    cmd = sudo([
+        *compose_base_cmd(),
+        "exec",
+        "-T",
+        "db",
+        "pg_isready",
+        "-h",
+        "localhost",
+        "-q",
+    ])
     result = subprocess.run(cmd, cwd=".").returncode
 
     if result == 0:
@@ -128,7 +137,10 @@ def startup(service_name):
 
 def run_test(test_name):
     if (not is_db_running()) or (not is_server_running()):
-        startup("")
+        cmd = sudo([*compose_base_cmd(), "up", "--build", "--detach"])
+        startup_result = subprocess.run(cmd, cwd=".").returncode
+        if startup_result != 0:
+            return startup_result
 
     cmd = sudo([*compose_base_cmd(), "exec", "web", "python", "citizens_project/manage.py", "test", test_name])
 
