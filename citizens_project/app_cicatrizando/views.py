@@ -81,8 +81,7 @@ class GoogleLoginView(viewsets.ViewSet):
     """
     Google OAuth authentication endpoint.
     
-    Exchanges Google auth code for JWT tokens.
-    Returns 201 for new users, 200 for existing users.
+    Exchanges Google auth code for JWT tokens only for pre-registered users.
     """
     serializer = GoogleAuthSerializer
     permission_classes = [AllowAny]
@@ -110,23 +109,32 @@ class GoogleLoginView(viewsets.ViewSet):
             user_given_email.split('@')[0]
         )
 
-        first_name, last_name = _split_full_name(full_name)
-        
-        user, new = User.objects.get_or_create(
-            username=user_given_email,
-        
-            defaults={
-                "first_name": first_name,
-                "last_name" : last_name,
-                "email": user_given_email
-            }
-        )
+        # Accounts must be created before their first Google login. 
+        # Allowed users need to be created by an administrator from the django admin panel.
+        # Patients are authorized by a specialist.
+
+        try:
+            user = User.objects.get(
+                username__iexact=user_given_email,
+                is_active=True,
+            )
+        except User.DoesNotExist:
+            return Response(
+                {"detail": "This email is not pre-registered."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        except User.MultipleObjectsReturned:
+            logger.error("Multiple user accounts match Google email %s", user_given_email)
+            return Response(
+                {"detail": "This email is associated with multiple accounts."},
+                status=status.HTTP_409_CONFLICT,
+            )
     
         wounds_user, wounds_user_created = WoundsUser.objects.get_or_create(
             user=user
         )
 
-        is_new = new or wounds_user_created
+        is_new = wounds_user_created
         registration_complete = _is_registration_complete(user)
 
         token = RefreshToken.for_user(user)

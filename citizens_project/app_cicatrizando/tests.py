@@ -40,14 +40,17 @@ class BaseTestClass(APITestCase):
 
 
 
-	def _create_user_with_wounds_profile(self, *, email, role="", full_name="", birth_date=None, city="", state=""):
+	def _create_user_pre_registered_by_admin(self, *, email, full_name=""):
 		first_name, _, last_name = full_name.strip().partition(" ") if full_name else ("", "", "")
-		user = get_user_model().objects.create_user(
+		return get_user_model().objects.create_user(
 			username=email,
 			email=email,
 			first_name=first_name,
 			last_name=last_name,
 		)
+
+	def _create_user_with_wounds_profile(self, *, email, role="", full_name="", birth_date=None, city="", state=""):
+		user = self._create_user_pre_registered_by_admin(email=email, full_name=full_name)
 		wounds_user = WoundsUser.objects.create(
 			user=user,
 			birth_date=birth_date,
@@ -157,7 +160,7 @@ class AuthenticationErrorTests(BaseTestClass):
 
 class AuthenticationFlowTests(BaseTestClass):
 	@patch("app_cicatrizando.views.google_get_user_data")
-	def test_google_logged_in_user_can_be_registered_by_specialist(self, mock_google_get_user_data):
+	def test_pre_registered_google_user_can_log_in_after_specialist_registration(self, mock_google_get_user_data):
 		patient_email = "google.patient@example.com"
 		mock_google_get_user_data.return_value = {
 			"email": patient_email,
@@ -165,19 +168,10 @@ class AuthenticationFlowTests(BaseTestClass):
 			"family_name": "Patient",
 			"sub": "google-sub-patient-001",
 		}
+		# The administrator creates the Django account before the specialist
+		# adds the patient's app-specific profile and relationship.
+		patient_user = self._create_user_pre_registered_by_admin(email=patient_email, full_name="Google Patient")
 
-		# The patient logs in with Google before being registered by a specialist.
-		login_response = self.client.post(
-			self.google_login_url,
-			{"auth_code": "google-auth-code-patient"},
-			format="json",
-		)
-
-		self.assertEqual(login_response.status_code, 201)
-		patient_user = User.objects.get(email=patient_email)
-		patient_wounds_user = WoundsUser.objects.get(user=patient_user)
-
-		# Register the patient using a different authenticated specialist.
 		specialist_user, specialist_wounds_user = self._create_user_with_wounds_profile(
 			email="registering.specialist@example.com",
 			role=WoundsUser.Provider,
@@ -199,13 +193,23 @@ class AuthenticationFlowTests(BaseTestClass):
 
 		self.assertEqual(response.status_code, 201)
 		self.assertEqual(User.objects.filter(email=patient_email).count(), 1)
+		self.assertEqual(User.objects.get(email=patient_email), patient_user)
+		patient_wounds_user = WoundsUser.objects.get(user=patient_user)
 		self.assertEqual(WoundsUser.objects.filter(user=patient_user).count(), 1)
 		patient = Patient.objects.get(wounds_user=patient_wounds_user)
 		self.assertEqual(response.data["id"], patient.id)
 		self.assertTrue(patient.assigned_providers.filter(pk=provider.pk).exists())
 
+		login_response = self.client.post(
+			self.google_login_url,
+			{"auth_code": "google-auth-code-patient"},
+			format="json",
+		)
+		self.assertEqual(login_response.status_code, 200)
+		self.assertEqual(login_response.data["email"], patient_email)
+
 	@patch("app_cicatrizando.views.google_get_user_data")
-	def test_google_login_creates_new_user_returns_201(self, mock_google_get_user_data):
+	def test_google_login_rejects_unregistered_email_without_creating_account(self, mock_google_get_user_data):
 		mock_google_get_user_data.return_value = {
 			"email": "new.user@example.com",
 			"given_name": "New",
@@ -219,17 +223,10 @@ class AuthenticationFlowTests(BaseTestClass):
 			format="json",
 		)
 
-		self.assertEqual(response.status_code, 201)
-		self.assertEqual(response.data["full_name"], "New User")
-		self.assertEqual(response.data["email"], "new.user@example.com")
-		self.assertIsNone(response.data["role"])
-		self.assertFalse(response.data["registration_complete"])
-		self.assertIn("access", response.data)
-		self.assertIn("refresh", response.data)
-
-		# Verify user was created
-		user = get_user_model().objects.get(email="new.user@example.com")
-		self.assertTrue(WoundsUser.objects.filter(user=user).exists())
+		self.assertEqual(response.status_code, 403)
+		self.assertEqual(response.data["detail"], "This email is not pre-registered.")
+		self.assertFalse(User.objects.filter(email="new.user@example.com").exists())
+		self.assertFalse(WoundsUser.objects.filter(user__email="new.user@example.com").exists())
 
 	@patch("app_cicatrizando.views.google_get_user_data")
 	def test_google_login_existing_user_returns_200(self, mock_google_get_user_data):
@@ -266,7 +263,10 @@ class AuthenticationFlowTests(BaseTestClass):
 
 	@patch("app_cicatrizando.views.google_get_user_data")
 	def test_full_specialist_registration_flow(self, mock_google_get_user_data):
-		# Step 1: Google login (new user)
+		# The administrator creates the Django account before first Google login.
+		user = self._create_user_pre_registered_by_admin(
+			email="new.specialist@example.com",
+		)
 		mock_google_get_user_data.return_value = {
 			"email": "new.specialist@example.com",
 			"name": "Dr. João Silva",
@@ -281,6 +281,8 @@ class AuthenticationFlowTests(BaseTestClass):
 
 		self.assertEqual(login_response.status_code, 201)
 		self.assertFalse(login_response.data["registration_complete"])
+		self.assertEqual(User.objects.filter(username="new.specialist@example.com").count(), 1)
+		self.assertTrue(WoundsUser.objects.filter(user=user).exists())
 		access_token = login_response.data["access"]
 
 		# Step 2: Complete specialist registration
@@ -631,11 +633,12 @@ class WoundMVPTests(APITestCase):
                 'pain_level': 7,
                 'pain_increased': True,
                 'has_exudate': True,
-                'increase_in_exudate': True,
+                'exudate_increased': True,
                 'exudate_amount': 'Muito',
                 'change_in_exudate_color': True,
                 'exudate_color': 'Amarelado',
                 'has_swelling': True,
+                'redness_increased': True,
                 'periwound_skin': 'Eritema menor que 2 cm',
                 'wound_edge': 'Definidas, contorno claramente visível, aderidas, niveladas com a base da ferida',
                 'odor_change': True,
@@ -648,13 +651,14 @@ class WoundMVPTests(APITestCase):
         observation = Observation.objects.get(wound=wound)
         self.assertEqual(observation.author, self.patient_wounds_user)
         self.assertEqual(observation.pain_level, 7)
-        self.assertTrue(observation.increase_in_exudate)
+        self.assertTrue(observation.exudate_increased)
         self.assertEqual(observation.exudate_amount, 'Muito')
         self.assertTrue(observation.change_in_exudate_color)
         self.assertEqual(observation.exudate_color, 'Amarelado')
         self.assertTrue(observation.pain_increased)
         self.assertTrue(observation.has_exudate)
         self.assertTrue(observation.has_swelling)
+        self.assertTrue(observation.redness_increased)
         self.assertEqual(observation.periwound_skin, 'Eritema menor que 2 cm')
         self.assertEqual(observation.wound_edge, 'Definidas, contorno claramente visível, aderidas, niveladas com a base da ferida')
         self.assertTrue(observation.odor_change)
