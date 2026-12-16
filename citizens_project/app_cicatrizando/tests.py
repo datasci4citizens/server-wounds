@@ -157,6 +157,30 @@ class AuthenticationErrorTests(BaseTestClass):
 		self.assertEqual(response.status_code, 400)
 		self.assertIn("state", response.data)
 
+	def test_patient_cannot_register_as_specialist(self):
+		user, wounds_user = self._create_user_with_wounds_profile(
+			email="patient.cannot.promote@example.com",
+			role=WoundsUser.Patient,
+		)
+
+		self.client.force_authenticate(user=user)
+		response = self.client.post(
+			self.specialist_registration_url,
+			{
+				"name": "Patient User",
+				"birth_date": "1990-01-01",
+				"state": "SP",
+				"city": "São Paulo",
+				"professional_id": "COREN-SP 12345",
+			},
+			format="json",
+		)
+
+		self.assertEqual(response.status_code, 403)
+		wounds_user.refresh_from_db()
+		self.assertEqual(wounds_user.role, WoundsUser.Patient)
+		self.assertFalse(Provider.objects.filter(wounds_user=wounds_user).exists())
+
 
 class AuthenticationFlowTests(BaseTestClass):
 	@patch("app_cicatrizando.views.google_get_user_data")
